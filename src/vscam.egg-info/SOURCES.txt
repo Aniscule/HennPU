@@ -25,3 +25,4 @@ src/vscam/storage/json_store.py
 src/vscam/ui/__init__.py
 src/vscam/ui/app_streamlit.py
 src/vscam/utils/__init__.py
+src/vscam/utils/desktop_dialogs.py

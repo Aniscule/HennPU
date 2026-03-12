@@ -1,0 +1,46 @@
+# Ambiente virtual
+venv/
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Build / distribuição
+build/
+dist/
+*.egg-info/
+pip-wheel-metadata/
+
+# PyInstaller
+*.spec.bak
+
+# IDEs / editores
+.vscode/
+.idea/
+
+# Logs e temporários
+*.log
+*.tmp
+
+# Streamlit
+.streamlit/secrets.toml
+
+# Testes / cobertura / notebooks
+.ipynb_checkpoints/
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Sistema operacional
+.DS_Store
+Thumbs.db
+
+# Dados gerados em runtime
+data/
+reports/
+
+# Arquivos compactados
+*.zip

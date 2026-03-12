@@ -186,3 +186,25 @@ def generate_daily_pdf(
 
     doc.build(story)
     return pdf_path
+
+
+def find_latest_pdf_report(
+    reports_dir: str | Path = "reports",
+    camera_id: str | None = None,
+) -> Path | None:
+    """Retorna o PDF mais recente já salvo em disco.
+
+    Quando ``camera_id`` for informado, prioriza arquivos no padrão
+    ``relatorio_<camera_id>_YYYY-MM-DD.pdf``.
+    """
+
+    root = Path(reports_dir)
+    if not root.exists():
+        return None
+
+    pattern = f"relatorio_{camera_id}_*.pdf" if camera_id else "relatorio_*.pdf"
+    candidates = [path for path in root.glob(pattern) if path.is_file()]
+    if not candidates:
+        return None
+
+    return max(candidates, key=lambda path: path.stat().st_mtime)

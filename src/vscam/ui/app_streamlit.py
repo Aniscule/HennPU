@@ -33,11 +33,12 @@ from vscam.config import (
     validate_system_config,
 )
 from vscam.plc.production_reader import ProductionReader
-from vscam.reports.pdf_report import generate_daily_pdf
+from vscam.reports.pdf_report import find_latest_pdf_report, generate_daily_pdf
 from vscam.services.collector import VSCamCollector
 from vscam.services.production_trigger_listener import ProductionTriggerListener
 from vscam.services.trigger_listener import TriggerListener
-from vscam.storage.json_store import read_jsonl, resolve_daily_file_for_read
+from vscam.storage.json_store import clear_daily_history, read_jsonl, resolve_daily_file_for_read
+from vscam.utils.desktop_dialogs import save_file_with_dialog
 
 # ============================================================
 # CONFIGURAÇÃO GERAL DA UI
@@ -214,13 +215,19 @@ def render_sidebar_services(
 
 
 def render_sidebar_actions() -> None:
-    """
-    Renderiza os controles gerais da sidebar:
-    - coleta manual
-    - geração de PDF
-    - auto refresh
-    """
+    """Renderiza os controles gerais da sidebar."""
+
     collector = get_manual_collector()
+
+    action_message = st.session_state.pop("sidebar_action_message", None)
+    if action_message:
+        level, message = action_message
+        if level == "success":
+            st.sidebar.success(message)
+        elif level == "error":
+            st.sidebar.error(message)
+        else:
+            st.sidebar.info(message)
 
     # ----------------------------
     # Coleta manual da câmera
@@ -235,27 +242,96 @@ def render_sidebar_actions() -> None:
     st.sidebar.divider()
 
     # ----------------------------
-    # Geração de PDF (câmera)
+    # Relatórios PDF
     # ----------------------------
-    if st.sidebar.button("Gerar relatorio PDF (hoje)"):
+    st.sidebar.subheader("Relatórios")
+
+    if st.sidebar.button("Gerar relatório PDF do dia"):
         try:
-            pdf_path = generate_daily_pdf(data_dir=DATA_DIR, reports_dir=REPORTS_DIR, camera_id=ACTIVE_CAMERA.id)
+            pdf_path = generate_daily_pdf(
+                data_dir=DATA_DIR,
+                reports_dir=REPORTS_DIR,
+                camera_id=ACTIVE_CAMERA.id,
+            )
             st.session_state["last_pdf_path"] = str(pdf_path)
-            st.sidebar.success(f"PDF gerado: {pdf_path.name}")
-        except Exception as e:
-            st.sidebar.error(f"Falha ao gerar PDF: {e}")
+            st.session_state["last_pdf_name"] = pdf_path.name
+            st.sidebar.success(f"Relatório gerado e salvo em disco: {pdf_path}")
+        except Exception as exc:
+            st.sidebar.error(f"Falha ao gerar PDF: {exc}")
 
     pdf_path_str = st.session_state.get("last_pdf_path")
-    if pdf_path_str:
-        pdf_path = Path(pdf_path_str)
-        if pdf_path.exists():
-            with pdf_path.open("rb") as f:
-                st.sidebar.download_button(
-                    label="Baixar ultimo PDF",
-                    data=f.read(),
-                    file_name=pdf_path.name,
-                    mime="application/pdf",
-                )
+    pdf_path = Path(pdf_path_str) if pdf_path_str else None
+    if (pdf_path is None or not pdf_path.exists()):
+        fallback_pdf = find_latest_pdf_report(reports_dir=REPORTS_DIR, camera_id=ACTIVE_CAMERA.id)
+        if fallback_pdf and fallback_pdf.exists():
+            pdf_path = fallback_pdf
+            st.session_state["last_pdf_path"] = str(fallback_pdf)
+            st.session_state.setdefault("last_pdf_name", fallback_pdf.name)
+    if pdf_path and pdf_path.exists():
+        st.sidebar.caption(f"Último relatório: {pdf_path}")
+        suggested_name = st.sidebar.text_input(
+            "Nome do arquivo para salvar/baixar",
+            value=st.session_state.get("last_pdf_name", pdf_path.name),
+            key="last_pdf_name",
+        ).strip() or pdf_path.name
+
+        if st.sidebar.button("Salvar último relatório em...", key="save_last_report_dialog"):
+            ok, message = save_file_with_dialog(
+                pdf_path,
+                title="Salvar último relatório PDF",
+                suggested_name=suggested_name,
+                filetypes=[("Arquivo PDF", "*.pdf"), ("Todos os arquivos", "*.*")],
+            )
+            if ok:
+                st.sidebar.success(f"Relatório salvo em: {message}")
+            else:
+                if "cancelada" in message.lower():
+                    st.sidebar.info(message)
+                else:
+                    st.sidebar.error(message)
+
+        with pdf_path.open("rb") as file:
+            st.sidebar.download_button(
+                label="Baixar último PDF pelo navegador",
+                data=file.read(),
+                file_name=suggested_name,
+                mime="application/pdf",
+                key="download_last_pdf_button",
+            )
+        st.sidebar.caption(
+            "O botão 'Salvar...' abre a janela do sistema para escolher a pasta. "
+            "O download usa o navegador."
+        )
+    else:
+        st.sidebar.info("Nenhum relatório foi gerado nesta sessão ainda.")
+
+    st.sidebar.divider()
+
+    # ----------------------------
+    # Limpeza do histórico
+    # ----------------------------
+    st.sidebar.subheader("Histórico")
+    st.sidebar.caption("Remove o arquivo JSONL do dia da câmera ativa.")
+    confirm_clear = st.sidebar.checkbox(
+        "Confirmo a limpeza do histórico do dia",
+        value=False,
+        key="confirm_clear_history_day",
+    )
+    if st.sidebar.button("Limpar histórico do dia", key="clear_history_day_button"):
+        if not confirm_clear:
+            st.sidebar.warning("Marque a confirmação antes de limpar o histórico do dia.")
+        else:
+            ok, message = clear_daily_history(
+                base_dir=DATA_DIR,
+                camera_id=ACTIVE_CAMERA.id,
+            )
+            st.session_state["confirm_clear_history_day"] = False
+            if ok:
+                st.session_state.pop("last_pdf_path", None)
+                st.session_state["sidebar_action_message"] = ("success", message)
+            else:
+                st.session_state["sidebar_action_message"] = ("info", message)
+            st.rerun()
 
     st.sidebar.divider()
 

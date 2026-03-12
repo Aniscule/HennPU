@@ -10,6 +10,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Iterable
 
+import shutil
+
 from vscam.services.sanitizer import CleanRecord
 
 
@@ -142,3 +144,59 @@ def read_jsonl(file_path: str | Path) -> list[dict[str, Any]]:
                 continue
 
     return rows
+
+
+def clear_daily_history(
+    base_dir: str | Path = "data",
+    day: date | None = None,
+    camera_id: str | None = None,
+) -> tuple[bool, str]:
+    """Remove o arquivo JSONL diário da câmera informada.
+
+    Returns:
+        Tupla ``(ok, mensagem)`` com o resultado da operação.
+    """
+
+    target = get_daily_file(base_dir=base_dir, day=day, camera_id=camera_id)
+    legacy = get_daily_file(base_dir=base_dir, day=day, camera_id=None)
+
+    if target.exists():
+        target.unlink()
+        return True, f"Histórico removido: {target}"
+
+    if camera_id and legacy.exists():
+        legacy.unlink()
+        return True, f"Histórico legado removido: {legacy}"
+
+    return False, "Nenhum histórico do dia foi encontrado para remoção."
+
+
+def clear_camera_history(
+    base_dir: str | Path = "data",
+    camera_id: str | None = None,
+) -> tuple[int, str]:
+    """Remove toda a pasta de histórico de uma câmera.
+
+    Quando ``camera_id`` não for informado, remove apenas arquivos JSONL
+    diretamente na raiz do diretório base.
+    """
+
+    root = _camera_root(base_dir=base_dir, camera_id=camera_id) if camera_id else Path(base_dir)
+    if not root.exists():
+        return 0, "Nenhum histórico encontrado para remoção."
+
+    removed = 0
+    if camera_id:
+        for item in root.rglob("*.jsonl"):
+            item.unlink()
+            removed += 1
+        if root.exists():
+            shutil.rmtree(root, ignore_errors=True)
+    else:
+        for item in root.glob("*.jsonl"):
+            item.unlink()
+            removed += 1
+
+    if removed == 0:
+        return 0, "Nenhum arquivo de histórico foi removido."
+    return removed, f"{removed} arquivo(s) de histórico removido(s)."
