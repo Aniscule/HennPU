@@ -1,0 +1,1 @@
+('D:\\Scripts\\VSCam\\assets', 'assets', [], 'DATA', [])

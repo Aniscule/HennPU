@@ -1,0 +1,8 @@
+('D:\\Scripts\\VSCam\\config',
+ 'config',
+ [],
+ 'DATA',
+ [('config\\cameras.json', 'D:\\Scripts\\VSCam\\config\\cameras.json', 'DATA'),
+  ('config\\camera_registry.py',
+   'D:\\Scripts\\VSCam\\config\\camera_registry.py',
+   'DATA')])

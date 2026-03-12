@@ -1,0 +1,11 @@
+Metadata-Version: 2.4
+Name: vscam
+Version: 0.1.0
+Requires-Dist: python-snap7
+Requires-Dist: pandas
+Requires-Dist: streamlit
+Requires-Dist: reportlab
+Requires-Dist: matplotlib
+Requires-Dist: typer
+Requires-Dist: altair
+Requires-Dist: streamlit-autorefresh

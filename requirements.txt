@@ -1,0 +1,13 @@
+# Dependências do projeto VSCam
+# Instalação:
+#   python -m pip install -r requirements.txt
+
+python-snap7
+pandas
+streamlit
+reportlab
+matplotlib
+typer
+altair
+streamlit-autorefresh
+pyinstaller

@@ -1,0 +1,8 @@
+python-snap7
+pandas
+streamlit
+reportlab
+matplotlib
+typer
+altair
+streamlit-autorefresh

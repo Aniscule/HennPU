@@ -1,0 +1,110 @@
+{
+  "plc": {
+    "ip": "172.20.0.2",
+    "rack": 0,
+    "slot": 1
+  },
+  "runtime": {
+    "active_camera_id": "CamLX01",
+    "data_dir": "data",
+    "reports_dir": "reports",
+    "poll_ms": 100,
+    "heartbeat_s": 1.0
+  },
+  "production": {
+    "enabled": true,
+    "handshake": {
+      "db_number": 1510,
+      "db_start": 192,
+      "ofs_new_seq": 0,
+      "ofs_plc_hb": 4,
+      "ofs_app_ack": 8,
+      "ofs_app_hb": 12,
+      "total_size": 16
+    },
+    "layout": {
+      "db_number": 1510,
+      "db_start": 6,
+      "hourly_start": 0,
+      "hourly_count": 24,
+      "total_t1_ofs": 48,
+      "total_t2_ofs": 50,
+      "total_t3_ofs": 52,
+      "read_size": 54
+    }
+  },
+  "cameras": [
+    {
+      "id": "CamLX01",
+      "enabled": true,
+      "history": {
+        "db_number": 600,
+        "db_start": 796,
+        "max_records": 100
+      },
+      "handshake": {
+        "db_number": 600,
+        "db_start": 5688,
+        "ofs_new_seq": 0,
+        "ofs_plc_hb": 4,
+        "ofs_app_ack": 8,
+        "ofs_app_hb": 12,
+        "total_size": 16
+      }
+    },
+    {
+      "id": "CamLX02",
+      "enabled": true,
+      "history": {
+        "db_number": 601,
+        "db_start": 796,
+        "max_records": 100
+      },
+      "handshake": {
+        "db_number": 601,
+        "db_start": 5688,
+        "ofs_new_seq": 0,
+        "ofs_plc_hb": 4,
+        "ofs_app_ack": 8,
+        "ofs_app_hb": 12,
+        "total_size": 16
+      }
+    },
+    {
+      "id": "CamPNT01",
+      "enabled": true,
+      "history": {
+        "db_number": 800,
+        "db_start": 796,
+        "max_records": 100
+      },
+      "handshake": {
+        "db_number": 800,
+        "db_start": 5688,
+        "ofs_new_seq": 0,
+        "ofs_plc_hb": 4,
+        "ofs_app_ack": 8,
+        "ofs_app_hb": 12,
+        "total_size": 16
+      }
+    },
+    {
+      "id": "CamPNT02",
+      "enabled": true,
+      "history": {
+        "db_number": 1100,
+        "db_start": 796,
+        "max_records": 100
+      },
+      "handshake": {
+        "db_number": 1100,
+        "db_start": 5688,
+        "ofs_new_seq": 0,
+        "ofs_plc_hb": 4,
+        "ofs_app_ack": 8,
+        "ofs_app_hb": 12,
+        "total_size": 16
+      }
+    }
+  ]
+}
