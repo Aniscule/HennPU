@@ -8,10 +8,16 @@ import snap7
 from snap7.util import get_int
 
 from vscam.config import PlcConnCfg, ProductionDbLayout
+from vscam.plc.snap7_client import PlcConn, read_db_bytes, read_db_bytes_from_client
 
 
 class ProductionReader:
-    """Leitor de snapshot da produção."""
+    """Leitor de snapshot da produção.
+
+    O leitor suporta dois modos:
+    - conexão temporária, para uso manual/fallback de UI;
+    - client compartilhado já conectado, para uso em listeners.
+    """
 
     def __init__(
         self,
@@ -20,26 +26,25 @@ class ProductionReader:
     ) -> None:
         self.plc = plc
         self.layout = layout
-        self.client = snap7.client.Client()
+        self.conn = PlcConn(ip=self.plc.ip, rack=self.plc.rack, slot=self.plc.slot)
 
-    def connect(self) -> None:
-        if not self.client.get_connected():
-            self.client.connect(self.plc.ip, self.plc.rack, self.plc.slot)
-
-    def disconnect(self) -> None:
-        try:
-            if self.client.get_connected():
-                self.client.disconnect()
-        except Exception:
-            pass
-
-    def _read_raw_block(self) -> bytearray:
-        self.connect()
+    def _read_raw_block_from_client(self, client: snap7.client.Client) -> bytearray:
         return bytearray(
-            self.client.db_read(
-                self.layout.db_number,
-                self.layout.db_start,
-                self.layout.read_size,
+            read_db_bytes_from_client(
+                client,
+                db=self.layout.db_number,
+                start=self.layout.db_start,
+                size=self.layout.read_size,
+            )
+        )
+
+    def _read_raw_block_once(self) -> bytearray:
+        return bytearray(
+            read_db_bytes(
+                self.conn,
+                db=self.layout.db_number,
+                start=self.layout.db_start,
+                size=self.layout.read_size,
             )
         )
 
@@ -57,18 +62,45 @@ class ProductionReader:
             "t3": get_int(raw, self.layout.total_t3_ofs),
         }
 
-    def read_snapshot(self) -> dict[str, Any]:
-        raw = self._read_raw_block()
+    def _build_snapshot(self, raw: bytearray) -> dict[str, Any]:
         return {
             "hourly": self._parse_hourly(raw),
             "totals": self._parse_totals(raw),
         }
 
-    def safe_read_snapshot(self) -> dict[str, Any]:
+    def read_snapshot(self, client: snap7.client.Client | None = None) -> dict[str, Any]:
+        """Lê um snapshot da produção.
+
+        Args:
+            client: Client Snap7 já conectado. Quando informado, reutiliza a
+                mesma sessão do listener. Quando omitido, abre conexão curta.
+
+        Returns:
+            Estrutura com produção horária e totais.
+        """
+
+        raw = (
+            self._read_raw_block_from_client(client)
+            if client is not None
+            else self._read_raw_block_once()
+        )
+        return self._build_snapshot(raw)
+
+    def safe_read_snapshot(self, client: snap7.client.Client | None = None) -> dict[str, Any]:
+        """Executa leitura protegida da produção.
+
+        Args:
+            client: Client Snap7 já conectado. Use nos listeners para evitar
+                abrir uma segunda sessão com o PLC.
+
+        Returns:
+            Dicionário com chaves ``ok``, ``data`` e ``error``.
+        """
+
         try:
             return {
                 "ok": True,
-                "data": self.read_snapshot(),
+                "data": self.read_snapshot(client=client),
                 "error": None,
             }
         except Exception as exc:

@@ -10,10 +10,15 @@ from snap7.util import get_dint, set_dint
 
 from vscam.config import HandshakeLayout, PlcConnCfg, ProductionDbLayout, SystemConfig, load_system_config
 from vscam.plc.production_reader import ProductionReader
+from vscam.plc.snap7_client import PlcConn, disconnect_plc, ensure_connected
 
 
 class ProductionTriggerListener:
-    """Listener PLC -> Python para atualização de produção."""
+    """Listener PLC -> Python para atualização de produção.
+
+    A conexão ``self.client`` é compartilhada para handshake, leitura da DB de
+    produção e escrita de ACK/heartbeat, evitando conexões duplicadas no PLC.
+    """
 
     def __init__(
         self,
@@ -34,6 +39,7 @@ class ProductionTriggerListener:
 
         effective_layout = prod_layout or self.config.production.layout
         self.client = snap7.client.Client()
+        self._plc_conn = PlcConn(ip=self.plc.ip, rack=self.plc.rack, slot=self.plc.slot)
         self.prod_reader = ProductionReader(plc=self.plc, layout=effective_layout)
 
         self._last_hb_time = 0.0
@@ -66,19 +72,10 @@ class ProductionTriggerListener:
             }
 
     def connect(self) -> None:
-        if not self.client.get_connected():
-            self.client.connect(self.plc.ip, self.plc.rack, self.plc.slot)
+        ensure_connected(self.client, self._plc_conn)
 
     def disconnect(self) -> None:
-        try:
-            if self.client.get_connected():
-                self.client.disconnect()
-        except Exception:
-            pass
-        try:
-            self.prod_reader.disconnect()
-        except Exception:
-            pass
+        disconnect_plc(self.client)
 
     def _read_handshake(self) -> tuple[int, int, int, int]:
         raw = bytearray(
@@ -117,7 +114,7 @@ class ProductionTriggerListener:
         self._last_hb_time = now
 
     def _process_new_production_event(self, new_seq: int) -> None:
-        prod_result = self.prod_reader.safe_read_snapshot()
+        prod_result = self.prod_reader.safe_read_snapshot(client=self.client)
         if prod_result["ok"]:
             self._write_app_ack(new_seq)
             with self._lock:

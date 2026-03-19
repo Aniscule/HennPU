@@ -9,11 +9,17 @@ import snap7
 from snap7.util import get_dint, set_dint
 
 from vscam.config import HandshakeLayout, PlcConnCfg, SystemConfig, load_system_config, resolve_camera
+from vscam.plc.snap7_client import PlcConn, disconnect_plc, ensure_connected
 from vscam.services.collector import VSCamCollector
 
 
 class TriggerListener:
-    """Serviço PLC -> Python para coleta por handshake da câmera."""
+    """Serviço PLC -> Python para coleta por handshake da câmera.
+
+    A conexão ``self.client`` é compartilhada para handshake, leitura do
+    histórico e escrita de ACK/heartbeat. Assim evitamos abrir uma segunda
+    sessão no PLC a cada disparo.
+    """
 
     def __init__(
         self,
@@ -43,6 +49,7 @@ class TriggerListener:
         )
 
         self.client = snap7.client.Client()
+        self._plc_conn = PlcConn(ip=self.plc.ip, rack=self.plc.rack, slot=self.plc.slot)
         self._last_hb_time = 0.0
         self._app_hb_seq = 0
         self._stop_event = threading.Event()
@@ -72,15 +79,10 @@ class TriggerListener:
             }
 
     def connect(self) -> None:
-        if not self.client.get_connected():
-            self.client.connect(self.plc.ip, self.plc.rack, self.plc.slot)
+        ensure_connected(self.client, self._plc_conn)
 
     def disconnect(self) -> None:
-        try:
-            if self.client.get_connected():
-                self.client.disconnect()
-        except Exception:
-            pass
+        disconnect_plc(self.client)
 
     def _read_handshake(self) -> tuple[int, int, int, int]:
         raw = bytearray(
@@ -127,7 +129,7 @@ class TriggerListener:
                 new_seq, _plc_hb, app_ack, _app_hb = self._read_handshake()
 
                 if new_seq != app_ack:
-                    result = self.collector.collect_once()
+                    result = self.collector.collect_once(client=self.client)
                     if result.ok:
                         self._write_app_ack(new_seq)
                         with self._lock:

@@ -6,9 +6,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from vscam.config import CameraCfg, ConfigError, PlcConnCfg, SystemConfig, load_system_config, resolve_camera
+import snap7
+
+from vscam.config import (
+    CameraCfg,
+    ConfigError,
+    PlcConnCfg,
+    SystemConfig,
+    load_system_config,
+    resolve_camera,
+)
 from vscam.plc.parser import RECORD_SIZE, parse_history
-from vscam.plc.snap7_client import PlcConn, read_db_bytes
+from vscam.plc.snap7_client import PlcConn, read_db_bytes, read_db_bytes_from_client
 from vscam.services.sanitizer import sanitize_records
 from vscam.storage.json_store import append_jsonl, get_daily_file, load_existing_keys
 
@@ -54,8 +63,26 @@ class VSCamCollector:
         self.conn = PlcConn(ip=self.plc.ip, rack=self.plc.rack, slot=self.plc.slot)
         self._last_trigger_state = False
 
-    def _read_from_plc(self) -> bytes:
+    def _read_from_plc(self, client: snap7.client.Client | None = None) -> bytes:
+        """Lê o histórico da câmera do PLC.
+
+        Args:
+            client: Client Snap7 compartilhado já conectado. Quando omitido,
+                a função usa uma conexão temporária.
+
+        Returns:
+            Bytes crus do buffer de histórico da câmera.
+        """
+
         size = self.camera.history.max_records * RECORD_SIZE
+        if client is not None:
+            return read_db_bytes_from_client(
+                client,
+                db=self.camera.history.db_number,
+                start=self.camera.history.db_start,
+                size=size,
+            )
+
         return read_db_bytes(
             self.conn,
             db=self.camera.history.db_number,
@@ -107,9 +134,19 @@ class VSCamCollector:
             stats=stats,
         )
 
-    def collect_once(self) -> CollectResult:
+    def collect_once(self, client: snap7.client.Client | None = None) -> CollectResult:
+        """Executa uma coleta única.
+
+        Args:
+            client: Client Snap7 compartilhado já conectado. Use este modo nos
+                listeners em loop contínuo para evitar múltiplas sessões no PLC.
+
+        Returns:
+            Estrutura padronizada com o resultado da coleta.
+        """
+
         try:
-            raw = self._read_from_plc()
+            raw = self._read_from_plc(client=client)
             cleaned, stats = self._parse_and_sanitize(raw)
             daily_file, written, skipped = self._persist_records(cleaned)
             return self._build_success_result(
