@@ -32,6 +32,9 @@ from vscam.config import (
     system_config_to_dict,
     validate_system_config,
 )
+from vscam.db.repositories.alarms_repository import AlarmsRepository
+from vscam.db.repositories.production_repository import ProductionRepository
+from vscam.db.sql_server import SqlServerClient, SqlServerError
 from vscam.plc.production_reader import ProductionReader
 from vscam.reports.pdf_report import find_latest_pdf_report, generate_daily_pdf
 from vscam.services.collector import VSCamCollector
@@ -91,6 +94,29 @@ def get_production_reader() -> ProductionReader:
     )
 
 
+@st.cache_resource
+def get_sql_client() -> SqlServerClient | None:
+    if not SYSTEM_CONFIG.database.enabled:
+        return None
+    return SqlServerClient(SYSTEM_CONFIG.database)
+
+
+@st.cache_resource
+def get_production_repository() -> ProductionRepository | None:
+    sql = get_sql_client()
+    if sql is None:
+        return None
+    return ProductionRepository(sql)
+
+
+@st.cache_resource
+def get_alarms_repository() -> AlarmsRepository | None:
+    sql = get_sql_client()
+    if sql is None:
+        return None
+    return AlarmsRepository(sql)
+
+
 # ============================================================
 # FUNÇÕES AUXILIARES - DADOS
 # ============================================================
@@ -117,34 +143,96 @@ def load_today_camera_df() -> pd.DataFrame:
     return df
 
 
+def _normalize_production_payload(payload: dict | None) -> dict | None:
+    if payload is None:
+        return None
+
+    hourly_raw = payload.get("hourly")
+    totals_raw = payload.get("totals")
+
+    hourly = list(hourly_raw) if hourly_raw is not None else []
+    totals = dict(totals_raw) if totals_raw is not None else {"t1": 0, "t2": 0, "t3": 0}
+
+    for key in ("t1", "t2", "t3"):
+        totals[key] = int(totals.get(key, 0) or 0)
+
+    return {"hourly": [int(v) for v in hourly], "totals": totals}
+
+
+def _load_production_from_db() -> tuple[dict | None, str | None]:
+    if not SYSTEM_CONFIG.database.enabled:
+        return None, None
+
+    repo = get_production_repository()
+    if repo is None:
+        return None, None
+
+    try:
+        row = repo.get_current_state(SYSTEM_CONFIG.database.machine_code)
+    except Exception as exc:
+        return None, str(exc)
+
+    if row is None:
+        return None, None
+
+    payload_json = row.get("PayloadJson")
+    if not payload_json:
+        return None, "ProductionCurrentState sem PayloadJson."
+
+    try:
+        payload = json.loads(payload_json)
+    except Exception as exc:
+        return None, f"Falha ao ler PayloadJson da produção: {exc}"
+
+    normalized = _normalize_production_payload(payload)
+    if normalized is None:
+        return None, "Payload de produção vazio no banco."
+
+    return normalized, None
+
+
 def resolve_production_snapshot(
     prod_trigger_listener: ProductionTriggerListener,
-) -> tuple[dict | None, str | None]:
+) -> tuple[dict | None, str | None, str]:
     """
-    Obtém snapshot de produção prioritariamente do listener por trigger.
-    Se ainda não houver snapshot, usa fallback de leitura direta na DB1510.
+    Obtém snapshot de produção com prioridade para o SQL Server.
+
+    Ordem:
+      1) Banco (ProductionCurrentState)
+      2) Listener por trigger
+      3) Leitura direta da DB1510
 
     Retorna:
-      (prod_data, prod_error)
-      - prod_data = {"hourly":[...], "totals":{"t1":..,"t2":..,"t3":..}} | None
-      - prod_error = mensagem de erro | None
+      (prod_data, prod_error, prod_source)
     """
     if not SYSTEM_CONFIG.production.enabled:
-        return None, "Captura de produção desabilitada na configuração."
+        return None, "Captura de produção desabilitada na configuração.", "desabilitado"
+
+    prod_data, prod_error = _load_production_from_db()
+    if prod_data is not None:
+        return prod_data, None, "Banco SQL"
+    if prod_error:
+        db_error = prod_error
+    else:
+        db_error = None
 
     prod_svc = prod_trigger_listener.get_status()
-    prod_data = prod_svc.get("prod_snapshot")
-    prod_error = None
+    trigger_data = prod_svc.get("prod_snapshot")
+    if trigger_data is not None:
+        normalized = _normalize_production_payload(trigger_data)
+        if normalized is not None:
+            return normalized, db_error, "Listener PLC"
 
-    # Fallback: primeira carga da tela (sem trigger ainda)
-    if prod_data is None:
-        fallback = get_production_reader().safe_read_snapshot()
-        if fallback["ok"]:
-            prod_data = fallback["data"]
-        else:
-            prod_error = fallback["error"]
+    fallback = get_production_reader().safe_read_snapshot()
+    if fallback["ok"]:
+        normalized = _normalize_production_payload(fallback["data"])
+        return normalized, db_error, "Leitura direta PLC"
 
-    return prod_data, prod_error
+    if db_error and fallback["error"]:
+        return None, f"SQL: {db_error} | PLC: {fallback['error']}", "erro"
+    if db_error:
+        return None, f"SQL: {db_error}", "erro"
+    return None, fallback["error"], "erro"
 
 
 # ============================================================
@@ -192,6 +280,8 @@ def render_sidebar_services(
 
     if prod_svc["last_error"]:
         st.sidebar.warning(prod_svc["last_error"])
+    if prod_svc.get("last_db_error"):
+        st.sidebar.warning(f"SQL producao: {prod_svc['last_db_error']}")
 
     with st.sidebar.expander("Mapeamento ativo", expanded=False):
         mapping_md = (
@@ -424,7 +514,7 @@ def render_tab_camera(df_cam: pd.DataFrame) -> None:
 # ============================================================
 # FUNÇÕES AUXILIARES - RENDERIZAÇÃO (ABA PRODUÇÃO)
 # ============================================================
-def render_tab_production(prod_data: dict | None, prod_error: str | None) -> None:
+def render_tab_production(prod_data: dict | None, prod_error: str | None, prod_source: str) -> None:
     """
     Aba da produção:
     - gráfico de barras Objetivo x Produção (hora a hora)
@@ -433,6 +523,7 @@ def render_tab_production(prod_data: dict | None, prod_error: str | None) -> Non
     - totais por turno
     """
     st.subheader("Producao horaria")
+    st.caption(f"Fonte atual dos dados: {prod_source}")
 
     if not SYSTEM_CONFIG.production.enabled:
         st.info("A captura de produção está desabilitada na configuração atual.")
@@ -601,6 +692,70 @@ def test_plc_connection(config: SystemConfig) -> tuple[bool, str]:
         return False, "A conexão foi iniciada, mas o cliente não confirmou estado conectado."
     except Exception as exc:
         return False, str(exc)
+
+
+
+
+def render_tab_alarms() -> None:
+    """Renderiza aba de alarmes a partir do SQL Server."""
+    st.subheader("Alarmes")
+
+    if not SYSTEM_CONFIG.database.enabled:
+        st.info("Integração com banco desabilitada na configuração.")
+        return
+
+    repo = get_alarms_repository()
+    if repo is None:
+        st.info("Repositório de alarmes indisponível.")
+        return
+
+    try:
+        active = repo.list_active_alarms(limit=100)
+        history = repo.list_alarm_history(limit=200)
+    except Exception as exc:
+        st.error(f"Falha ao consultar alarmes no banco: {exc}")
+        return
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Alarmes ativos", len(active))
+    c2.metric("Histórico carregado", len(history))
+    c3.metric("Fonte", "SQL Server")
+
+    st.markdown("### Ativos agora")
+    if active:
+        df_active = pd.DataFrame(active)
+        preferred_cols = [
+            col for col in [
+                "LastEventUtc",
+                "AlarmGroup",
+                "AlarmIndex",
+                "EventText",
+                "AlarmClassName",
+                "LastNotificationReasonText",
+                "OccurrenceCount",
+            ] if col in df_active.columns
+        ]
+        st.dataframe(df_active[preferred_cols] if preferred_cols else df_active, width="stretch", hide_index=True)
+    else:
+        st.success("Nenhum alarme ativo no momento.")
+
+    st.markdown("### Histórico recente")
+    if history:
+        df_hist = pd.DataFrame(history)
+        preferred_cols = [
+            col for col in [
+                "EventUtcDt",
+                "AlarmGroup",
+                "AlarmIndex",
+                "NotificationReasonText",
+                "EventText",
+                "AlarmClassName",
+                "StateText",
+            ] if col in df_hist.columns
+        ]
+        st.dataframe(df_hist[preferred_cols] if preferred_cols else df_hist, width="stretch", hide_index=True)
+    else:
+        st.info("Sem histórico de alarmes para exibir.")
 
 
 def render_tab_config(
@@ -868,6 +1023,25 @@ def render_tab_config(
         prod_row3 = st.columns(1)
         prod_t3 = prod_row3[0].number_input("total_t3_ofs", min_value=0, max_value=4096, value=int(prod_layout.get("total_t3_ofs", 52)), step=1)
 
+        st.markdown("### Banco de dados")
+        db_cfg = current_raw.get("database", {})
+        db_row1 = st.columns(2)
+        db_enabled = db_row1[0].checkbox("Habilitar SQL Server", value=bool(db_cfg.get("enabled", False)))
+        db_trust = db_row1[1].checkbox("TrustServerCertificate", value=bool(db_cfg.get("trust_server_certificate", True)))
+
+        db_row2 = st.columns(2)
+        db_server = db_row2[0].text_input("Servidor SQL", value=str(db_cfg.get("server", "localhost,1433")))
+        db_name = db_row2[1].text_input("Banco SQL", value=str(db_cfg.get("database", "UCP")))
+
+        db_row3 = st.columns(2)
+        db_user = db_row3[0].text_input("Usuário SQL", value=str(db_cfg.get("username", "")))
+        db_password = db_row3[1].text_input("Senha SQL", value=str(db_cfg.get("password", "")), type="password")
+
+        db_row4 = st.columns(3)
+        db_machine_code = db_row4[0].text_input("MachineCode", value=str(db_cfg.get("machine_code", "HENN_PINTURA_PU")))
+        db_snapshot_interval = db_row4[1].number_input("Intervalo snapshot (s)", min_value=1, max_value=3600, value=int(db_cfg.get("snapshot_interval_s", 30)), step=1)
+        db_timeout = db_row4[2].number_input("Timeout SQL (s)", min_value=1, max_value=60, value=int(db_cfg.get("timeout_s", 5)), step=1)
+
         submitted = st.form_submit_button("Salvar configuração e reaplicar", type="primary")
 
         if submitted:
@@ -905,6 +1079,17 @@ def render_tab_config(
                         "total_t3_ofs": int(prod_t3),
                         "read_size": int(prod_read_size),
                     },
+                },
+                "database": {
+                    "enabled": bool(db_enabled),
+                    "server": db_server.strip(),
+                    "database": db_name.strip(),
+                    "username": db_user.strip(),
+                    "password": db_password,
+                    "trust_server_certificate": bool(db_trust),
+                    "machine_code": db_machine_code.strip(),
+                    "snapshot_interval_s": int(db_snapshot_interval),
+                    "timeout_s": int(db_timeout),
                 },
                 "cameras": updated_cameras,
             }
@@ -955,7 +1140,7 @@ render_sidebar_actions()
 # MAIN - CARREGAMENTO DE DADOS
 # ============================================================
 df_cam = load_today_camera_df()
-prod_data, prod_error = resolve_production_snapshot(prod_trigger_listener)
+prod_data, prod_error, prod_source = resolve_production_snapshot(prod_trigger_listener)
 
 
 # ============================================================
@@ -963,9 +1148,10 @@ prod_data, prod_error = resolve_production_snapshot(prod_trigger_listener)
 # ============================================================
 st.title(f"VS Cam Dashboard - {ACTIVE_CAMERA.id}")
 
-tab_cam, tab_prod, tab_cfg = st.tabs([
+tab_cam, tab_prod, tab_alarms, tab_cfg = st.tabs([
     f"Camera ({ACTIVE_CAMERA.id})",
     "Producao",
+    "Alarmes",
     "Configuração",
 ])
 
@@ -973,7 +1159,10 @@ with tab_cam:
     render_tab_camera(df_cam)
 
 with tab_prod:
-    render_tab_production(prod_data, prod_error)
+    render_tab_production(prod_data, prod_error, prod_source)
+
+with tab_alarms:
+    render_tab_alarms()
 
 with tab_cfg:
     render_tab_config(trigger_listener, prod_trigger_listener)
